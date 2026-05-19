@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>微信朋友圈导出工具</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/sql-wasm.js"></script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        .moment-card { background: #F8F8F8; border-left: 4px solid #07C160; }
+        .fade-in { animation: fadeIn 0.3s ease-in; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+    <div id="app" class="container mx-auto p-4 max-w-4xl">
+        <!-- Header -->
+        <div class="text-center mb-8 py-6 bg-white rounded-lg shadow">
+            <h1 class="text-3xl font-bold text-gray-800 mb-2">微信朋友圈导出工具</h1>
+            <p class="text-gray-600">合规 · 安全 · 纯前端处理</p>
+        </div>
+
+        <!-- Step 1: Upload -->
+        <div class="bg-white p-6 rounded-lg shadow-md mb-6">
+            <div class="flex items-center mb-4">
+                <span class="bg-blue-500 text-white rounded-full w-8 h-8 flex items-center justify-center font-bold mr-3">1</span>
+                <h2 class="text-xl font-semibold">上传微信数据库文件</h2>
+            </div>
+            <div class="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-blue-500 transition">
+                <input type="file" id="fileInput" accept=".db,.sqlite,.sqlite3" class="hidden" />
+                <label for="fileInput" class="cursor-pointer">
+                    <div class="text-gray-500">
+                        <svg class="mx-auto h-12 w-12 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path>
+                        </svg>
+                        <p class="text-lg">点击上传数据库文件</p>
+                        <p class="text-sm mt-1">支持 .db / .sqlite / .sqlite3 格式</p>
+                    </div>
+                </label>
+            </div>
+            <div id="uploadStatus" class="mt-3 text-sm"></div>
+        </div>
+
+        <!-- Step 2: Preview -->
+        <div id="previewSection" class="bg-white p-6 rounded-lg shadow-md mb-6 hidden">
+            <div class="flex items-center justify-between mb-4">
+                <div class="flex items-center">
+                    <span class="bg-green-500 text-white rounded-full w-8 h-8 flex items-center justify-center font-bold mr-3">2</span>
+                    <h2 class="text-xl font-semibold">数据预览</h2>
+                </div>
+                <span id="recordCount" class="text-sm text-gray-500"></span>
+            </div>
+            <div id="previewContent" class="max-h-96 overflow-y-auto"></div>
+        </div>
+
+        <!-- Step 3: Export -->
+        <div id="exportSection" class="bg-white p-6 rounded-lg shadow-md hidden">
+            <div class="flex items-center mb-4">
+                <span class="bg-purple-500 text-white rounded-full w-8 h-8 flex items-center justify-center font-bold mr-3">3</span>
+                <h2 class="text-xl font-semibold">导出数据</h2>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4" id="exportButtons">
+                <button data-format="html" class="export-btn flex items-center justify-center gap-2 bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-4 rounded-lg transition">
+                    <span>🌐</span> 导出 HTML
+                </button>
+                <button data-format="markdown" class="export-btn flex items-center justify-center gap-2 bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-4 rounded-lg transition">
+                    <span>📝</span> 导出 Markdown
+                </button>
+                <button data-format="json" class="export-btn flex items-center justify-center gap-2 bg-yellow-500 hover:bg-yellow-600 text-white font-bold py-3 px-4 rounded-lg transition">
+                    <span>📦</span> 导出 JSON
+                </button>
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="text-center mt-8 text-sm text-gray-500">
+            <p>使用提示：请先使用 <a href="https://github.com/LC044/WeChatMsg" target="_blank" class="text-blue-500 hover:underline">WeChatMsg</a> 等工具导出微信数据库</p>
+            <p class="mt-1">所有数据仅在浏览器本地处理，不会上传到任何服务器</p>
+        </div>
+    </div>
+
+    <script>
+        let parsedData = [];
+        let sqlJsModule = null;
+
+        // Initialize SQL.js
+        async function initSQL() {
+            try {
+                sqlJsModule = await initSqlJs({
+                    locateFile: file => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${file}`
+                });
+                return true;
+            } catch (e) {
+                console.error('SQL.js loading failed:', e);
+                return false;
+            }
+        }
+
+        // File upload handler
+        document.getElementById('fileInput').addEventListener('change', async (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const statusEl = document.getElementById('uploadStatus');
+            statusEl.innerHTML = '<span class="text-blue-500">⏳ 正在加载 SQL 引擎...</span>';
+
+            if (!sqlJsModule) {
+                const success = await initSQL();
+                if (!success) {
+                    statusEl.innerHTML = '<span class="text-red-500">❌ SQL 引擎加载失败，请检查网络连接</span>';
+                    return;
+                }
+            }
+
+            statusEl.innerHTML = '<span class="text-blue-500">⏳ 正在解析数据库文件...</span>';
+
+            try {
+                const buffer = await file.arrayBuffer();
+                const db = new sqlJsModule.Database(new Uint8Array(buffer));
+
+                // Get all tables
+                const tablesResult = db.exec("SELECT name FROM sqlite_master WHERE type='table'");
+                
+                if (!tablesResult.length) {
+                    statusEl.innerHTML = '<span class="text-red-500">❌ 未找到任何数据表</span>';
+                    return;
+                }
+
+                const tables = tablesResult[0].values.map(r => r[0]);
+                console.log('Found tables:', tables);
+
+                // Try to find moments-related data
+                const possibleTables = ['Moments', 'moment', 'SnsInfo', 'snsinfo', 'Timeline'];
+                let targetTable = null;
+                
+                for (const table of possibleTables) {
+                    if (tables.includes(table)) {
+                        targetTable = table;
+                        break;
+                    }
+                }
+
+                // If no known table, use the first table that has data
+                if (!targetTable) {
+                    for (const table of tables) {
+                        try {
+                            const count = db.exec(`SELECT COUNT(*) as cnt FROM "${table}"`);
+                            if (count.length && count[0].values[0][0] > 0) {
+                                targetTable = table;
+                                break;
+                            }
+                        } catch (e) { continue; }
+                    }
+                }
+
+                if (!targetTable) {
+                    statusEl.innerHTML = '<span class="text-red-500">❌ 未找到朋友圈数据表</span>';
+                    return;
+                }
+
+                // Read data from target table
+                const result = db.exec(`SELECT * FROM "${targetTable}" LIMIT 200`);
+                
+                if (!result.length) {
+                    statusEl.innerHTML = '<span class="text-red-500">❌ 数据表为空</span>';
+                    return;
+                }
+
+                // Convert to array of objects
+                const columns = result[0].columns;
+                parsedData = result[0].values.map(row => {
+                    let obj = {};
+                    columns.forEach((col, index) => {
+                        obj[col] = row[index];
+                    });
+                    return obj;
+                });
+
+                statusEl.innerHTML = `<span class="text-green-500">✅ 成功读取数据表: ${targetTable}，共 ${parsedData.length} 条记录</span>`;
+                
+                displayPreview(parsedData);
+                db.close();
+
+            } catch (error) {
+                console.error('Parse error:', error);
+                statusEl.innerHTML = `<span class="text-red-500">❌ 解析失败: ${error.message}</span>`;
+            }
+        });
+
+        // Display preview
+        function displayPreview(data) {
+            const previewSection = document.getElementById('previewSection');
+            const previewContent = document.getElementById('previewContent');
+            const recordCount = document.getElementById('recordCount');
+
+            recordCount.textContent = `共 ${data.length} 条记录`;
+
+            let html = '';
+            data.slice(0, 5).forEach((row, idx) => {
+                html += `<div class="moment-card p-4 mb-3 rounded fade-in">`;
+                html += `<div class="text-sm text-gray-500 mb-2">记录 #${idx + 1}</div>`;
+                
+                const entries = Object.entries(row).slice(0, 5);
+                entries.forEach(([key, value]) => {
+                    const displayValue = String(value || '').substring(0, 100);
+                    html += `<div class="mb-1"><span class="font-semibold text-gray-700">${key}:</span> <span class="text-gray-600">${displayValue}${String(value || '').length > 100 ? '...' : ''}</span></div>`;
+                });
+                
+                if (Object.keys(row).length > 5) {
+                    html += `<div class="text-sm text-gray-400">... 还有 ${Object.keys(row).length - 5} 个字段</div>`;
+                }
+                
+                html += `</div>`;
+            });
+
+            if (data.length > 5) {
+                html += `<div class="text-center text-gray-500 text-sm py-2">... 仅显示前 5 条，共 ${data.length} 条</div>`;
+            }
+
+            previewContent.innerHTML = html;
+            previewSection.classList.remove('hidden');
+            document.getElementById('exportSection').classList.remove('hidden');
+        }
+
+        // Export button event delegation
+        document.getElementById('exportButtons').addEventListener('click', (e) => {
+            const btn = e.target.closest('.export-btn');
+            if (!btn) return;
+            exportData(btn.dataset.format);
+        });
+
+        function exportData(format) {
+            if (parsedData.length === 0) {
+                alert('没有数据可导出');
+                return;
+            }
+
+            let content = '';
+            let filename = `wechat_moments_${new Date().toISOString().slice(0,10)}`;
+
+            switch(format) {
+                case 'html':
+                    content = generateHTML(parsedData);
+                    filename += '.html';
+                    break;
+                case 'markdown':
+                    content = generateMarkdown(parsedData);
+                    filename += '.md';
+                    break;
+                case 'json':
+                    content = JSON.stringify(parsedData, null, 2);
+                    filename += '.json';
+                    break;
+            }
+
+            downloadFile(content, filename);
+        }
+
+        function generateHTML(data) {
+            let html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>微信朋友圈导出 - ${new Date().toLocaleDateString()}</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; background: #EDEDED; }
+        h1 { color: #07C160; text-align: center; }
+        .moment { background: white; padding: 15px; margin-bottom: 15px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .field { margin-bottom: 8px; }
+        .field-name { font-weight: bold; color: #07C160; }
+        hr { border: none; border-top: 1px solid #EDEDED; margin: 20px 0; }
+    </style>
+</head>
+<body>
+    <h1>📱 微信朋友圈导出数据</h1>
+    <p style="text-align:center; color:#888">导出时间: ${new Date().toLocaleString()}</p>
+    <p style="text-align:center; color:#888">共 ${data.length} 条记录</p>
+    <hr/>
+`;
+
+            data.forEach((row, index) => {
+                html += `    <div class="moment">\n`;
+                html += `        <div style="color:#888;font-size:12px;margin-bottom:8px">记录 #${index + 1}</div>\n`;
+                Object.entries(row).forEach(([key, value]) => {
+                    const displayValue = String(value || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+                    html += `        <div class="field"><span class="field-name">${key}:</span> ${displayValue}</div>\n`;
+                });
+                html += `    </div>\n`;
+            });
+
+            html += `</body>\n</html>`;
+            return html;
+        }
+
+        function generateMarkdown(data) {
+            let md = `# 微信朋友圈导出数据\n\n`;
+            md += `> 导出时间: ${new Date().toLocaleString()}\n\n`;
+            md += `> 共 ${data.length} 条记录\n\n`;
+            md += `---\n\n`;
+
+            data.forEach((row, index) => {
+                md += `## 记录 ${index + 1}\n\n`;
+                Object.entries(row).forEach(([key, value]) => {
+                    md += `**${key}**: ${String(value || '')}\n\n`;
+                });
+                md += `---\n\n`;
+            });
+
+            return md;
+        }
+
+        function downloadFile(content, filename) {
+            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+    </script>
+</body>
+</html>
